@@ -20,6 +20,7 @@ from database import (
     count_emails_missing_body,
     get_sync_state,
     ingest_raw_emails,
+    prune_emails_before_date,
     set_sync_state,
 )
 
@@ -280,6 +281,7 @@ def sync_emails(
         user_email=email_addr,
         db_path=db_path,
     )
+    prune_emails_before_date(start_date, db_path=db_path)
 
     if new_highest_uid is not None:
         final_uid = max(stored_uid or 0, new_highest_uid)

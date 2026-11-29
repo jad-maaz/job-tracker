@@ -20,9 +20,11 @@ from database import (
     get_emails_for_application,
     ignore_and_delete_application,
     init_db,
+    prune_emails_before_date,
+    set_sync_state,
     update_application_fields,
 )
-from fetcher import sync_emails
+from fetcher import SYNC_KEY_START_DATE, sync_emails
 
 DISPLAY_STATUS_OPTIONS = [
     "Accepted",
@@ -185,13 +187,24 @@ def _render_sidebar() -> dict[str, str]:
         submitted = st.form_submit_button("Save & Test Connection", use_container_width=True)
 
     if submitted:
+        prev_start_date = config.get("START_DATE", "")
         start_date_str = start_date_input.isoformat()
         with st.spinner("Testing Gmail IMAP connection..."):
             ok, message = validate_credentials(email_input, password_input)
         if ok:
             save_config(email_input, password_input, start_date_str)
             config = load_config()
-            st.sidebar.success(message)
+            if prev_start_date and start_date_str > prev_start_date:
+                pruned = prune_emails_before_date(start_date_str, DEFAULT_DB_PATH)
+                set_sync_state(SYNC_KEY_START_DATE, start_date_str, DEFAULT_DB_PATH)
+                st.sidebar.success(message)
+                if pruned["removed_emails"] > 0:
+                    st.toast(
+                        f"Removed {pruned['removed_emails']} email(s) before {start_date_str}"
+                    )
+                    st.rerun()
+            else:
+                st.sidebar.success(message)
         else:
             st.sidebar.error(message)
 
@@ -228,16 +241,19 @@ def _render_sidebar() -> dict[str, str]:
         help="Re-filter stored emails, drop user-started chains, reclassify offers, and merge duplicate jobs while preserving manual edits.",
     ):
         with st.spinner("Cleaning and deduplicating database..."):
+            pruned = prune_emails_before_date(config["START_DATE"], DEFAULT_DB_PATH)
             summary = clean_and_dedupe_database(
                 DEFAULT_DB_PATH,
                 user_email=config.get("GMAIL_EMAIL", ""),
             )
+        total_removed_emails = pruned["removed_emails"] + summary["removed_emails"]
+        total_removed_apps = pruned["removed_apps"] + summary["removed_apps"]
         st.toast(
-            f"Cleaned {summary['removed_emails']} email(s), merged {summary['merged_apps']} duplicate(s)"
+            f"Cleaned {total_removed_emails} email(s), merged {summary['merged_apps']} duplicate(s)"
         )
         st.sidebar.success(
-            f"Removed {summary['removed_emails']} non-job email(s), "
-            f"{summary['removed_apps']} empty entry/entries, and merged {summary['merged_apps']} duplicate(s)."
+            f"Removed {total_removed_emails} out-of-range/non-job email(s), "
+            f"{total_removed_apps} empty entry/entries, and merged {summary['merged_apps']} duplicate(s)."
         )
         st.rerun()
 

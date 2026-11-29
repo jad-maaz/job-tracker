@@ -856,6 +856,50 @@ def _recompute_application_rollups(conn: sqlite3.Connection, app_id: int) -> Non
     )
 
 
+def prune_emails_before_date(
+    start_date: str, db_path: str | Path = DEFAULT_DB_PATH
+) -> dict[str, int]:
+    """Remove stored emails dated before start_date and recompute/delete affected applications."""
+    init_db(db_path)
+    cutoff_dt = _parse_datetime(start_date.strip()[:10])
+    if cutoff_dt is None:
+        raise ValueError(f"Invalid start_date '{start_date}'. Expected YYYY-MM-DD.")
+    cutoff_date = cutoff_dt.date()
+
+    removed_emails = 0
+    removed_apps = 0
+    affected_app_ids: set[int] = set()
+
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT message_id, received_at, application_id FROM emails"
+        ).fetchall()
+        for row in rows:
+            email_dt = _parse_datetime(row["received_at"])
+            if email_dt is not None and email_dt.date() < cutoff_date:
+                conn.execute(
+                    "DELETE FROM emails WHERE message_id = ?", (row["message_id"],)
+                )
+                removed_emails += 1
+                if row["application_id"] is not None:
+                    affected_app_ids.add(int(row["application_id"]))
+
+        for app_id in affected_app_ids:
+            remaining = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM emails WHERE application_id = ?",
+                (app_id,),
+            ).fetchone()["cnt"]
+            if remaining == 0:
+                conn.execute("DELETE FROM applications WHERE id = ?", (app_id,))
+                removed_apps += 1
+            else:
+                _recompute_application_rollups(conn, app_id)
+
+        conn.commit()
+
+    return {"removed_emails": removed_emails, "removed_apps": removed_apps}
+
+
 def clean_and_dedupe_database(
     db_path: str | Path = DEFAULT_DB_PATH,
     user_email: str = "",

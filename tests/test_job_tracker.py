@@ -724,12 +724,13 @@ def _build_raw_email(
     body_text: str | None = None,
     body_html: str | None = None,
     msg_id: str = "<id-1@example.com>",
+    date_str: str = "Thu, 15 Jan 2026 12:00:00 +0000",
 ) -> bytes:
     msg = EmailMessage()
     msg["From"] = sender
     msg["Subject"] = subject
     msg["Message-ID"] = msg_id
-    msg["Date"] = "Thu, 15 Jan 2026 12:00:00 +0000"
+    msg["Date"] = date_str
     if body_text is not None and body_html is not None:
         msg.set_content(body_text)
         msg.add_alternative(body_html, subtype="html")
@@ -760,18 +761,21 @@ def test_sync_emails_incremental_and_earlier_date_rescan(tmp_path: Path) -> None
         sender="Acme <jobs@greenhouse.io>",
         body_text="We received your application.",
         msg_id="<100@greenhouse.io>",
+        date_str="Tue, 03 Feb 2026 12:00:00 +0000",
     )
     raw_101 = _build_raw_email(
         subject="Interview invitation at Acme",
         sender="Acme <jobs@greenhouse.io>",
         body_text="Let's schedule a call.",
         msg_id="<101@greenhouse.io>",
+        date_str="Wed, 04 Feb 2026 12:00:00 +0000",
     )
     raw_90 = _build_raw_email(
         subject="Thank you for applying for Analyst at Zeta",
         sender="Zeta <jobs@lever.co>",
         body_text="Application submitted.",
         msg_id="<90@lever.co>",
+        date_str="Thu, 15 Jan 2026 12:00:00 +0000",
     )
 
     mock_conn = MagicMock()
@@ -946,3 +950,57 @@ def test_normalization_and_gitignore_rules() -> None:
     assert ".env" in gitignore_lines
     assert "*.db" in gitignore_lines
     assert "prefs.md" in gitignore_lines
+
+
+def test_prune_emails_when_start_date_moved_forward(tmp_path: Path) -> None:
+    db_file = tmp_path / "prune.db"
+    database.process_emails(
+        [
+            {
+                "message_id": "<jan@acme.com>",
+                "sender": "Acme <jobs@greenhouse.io>",
+                "subject": "Thank you for applying for Engineer at Acme",
+                "snippet": "Received",
+                "body": "We received your application.",
+                "received_at": "2026-01-10 09:00:00",
+                "classified_status": "PENDING",
+                "company_name": "Acme",
+                "role_title": "Engineer",
+            },
+            {
+                "message_id": "<feb@acme.com>",
+                "sender": "Acme <jobs@greenhouse.io>",
+                "subject": "Interview at Acme",
+                "snippet": "Interview",
+                "body": "Let's schedule an interview.",
+                "received_at": "2026-02-05 10:00:00",
+                "classified_status": "ACTIVE",
+                "company_name": "Acme",
+                "role_title": "Engineer",
+            },
+            {
+                "message_id": "<jan-only@beta.com>",
+                "sender": "Beta <jobs@lever.co>",
+                "subject": "Thank you for applying at Beta",
+                "snippet": "Received",
+                "body": "We received your application.",
+                "received_at": "2026-01-15 11:00:00",
+                "classified_status": "PENDING",
+                "company_name": "Beta",
+                "role_title": "Analyst",
+            },
+        ],
+        db_path=db_file,
+    )
+    assert len(database.get_all_applications(db_file)) == 2
+
+    # Move Start Date forward to 2026-02-01 -> Beta is removed, Acme updates to 1 email starting Feb 5
+    pruned = database.prune_emails_before_date("2026-02-01", db_path=db_file)
+    assert pruned == {"removed_emails": 2, "removed_apps": 1}
+
+    apps = database.get_all_applications(db_file)
+    assert len(apps) == 1
+    assert apps[0]["company_name"] == "Acme"
+    assert apps[0]["email_count"] == 1
+    assert apps[0]["applied_date"] == "2026-02-05 10:00:00"
+    assert apps[0]["status"] == "ACTIVE"
