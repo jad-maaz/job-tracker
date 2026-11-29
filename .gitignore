@@ -3,6 +3,8 @@
 *.db-journal
 *.db-wal
 prefs.md
+spec.md
+SPEC.md
 __pycache__/
 *.py[cod]
 .pytest_cache/
